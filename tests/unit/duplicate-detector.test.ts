@@ -838,4 +838,94 @@ Content.`;
 			expect(mockVault.getMarkdownFiles).toHaveBeenCalled();
 		});
 	});
+	describe('legacy UUID notes after the Granola note ID change', () => {
+		const uuid = '01890a5d-ac96-774b-bcce-b302099a8057';
+		const legacyNote = (created: string, title: string) => `---
+id: ${uuid}
+title: ${title}
+created: ${created}
+updated: ${created}
+source: Granola
+granola_url: https://notes.granola.ai/d/${uuid}
+---
+
+Content.`;
+		let docWithNoteId: GranolaDocument;
+
+		beforeEach(() => {
+			docWithNoteId = {
+				...mockDocument,
+				id: 'not_abc123def456gh',
+				title: 'Weekly Sync',
+				created_at: '2026-11-16T15:30:00.000Z',
+				updated_at: '2026-11-16T15:30:00.000Z',
+			};
+		});
+
+		it('matches a renamed legacy note by meeting time instead of importing it again', async () => {
+			const mockFile = createMockFile('2026-11-16 - PMO renamed by hand.md');
+			(mockVault.getMarkdownFiles as jest.Mock).mockReturnValue([mockFile]);
+			(mockVault.read as jest.Mock).mockResolvedValue(
+				legacyNote('2026-11-16T15:30:00.000Z', 'Weekly Sync')
+			);
+
+			await detector.refresh();
+			const result = await detector.checkDocument(docWithNoteId);
+
+			expect(result.status).toBe('EXISTS');
+			expect(result.existingFile).toBe(mockFile);
+		});
+
+		it('does not match a legacy note from a different meeting time', async () => {
+			const mockFile = createMockFile('2026-11-09 - PMO renamed by hand.md');
+			(mockVault.getMarkdownFiles as jest.Mock).mockReturnValue([mockFile]);
+			(mockVault.read as jest.Mock).mockResolvedValue(
+				legacyNote('2026-11-09T15:30:00.000Z', 'Weekly Sync')
+			);
+
+			await detector.refresh();
+			const result = await detector.checkDocument(docWithNoteId);
+
+			expect(result.status).toBe('NEW');
+		});
+
+		it('uses the title to choose between two legacy notes at the same meeting time', async () => {
+			const fileA = createMockFile('a.md');
+			const fileB = createMockFile('b.md');
+			const otherUuid = 'ffffffff-0000-0000-0000-000000000000';
+			(mockVault.getMarkdownFiles as jest.Mock).mockReturnValue([fileA, fileB]);
+			(mockVault.read as jest.Mock).mockImplementation((file: TFile) =>
+				Promise.resolve(
+					file === fileA
+						? legacyNote('2026-11-16T15:30:00.000Z', 'Other call').replace(
+								new RegExp(uuid, 'g'),
+								otherUuid
+							)
+						: legacyNote('2026-11-16T15:30:00.000Z', 'Weekly Sync')
+				)
+			);
+
+			await detector.refresh();
+			const result = await detector.checkDocument(docWithNoteId);
+
+			expect(result.status).toBe('EXISTS');
+			expect(result.existingFile).toBe(fileB);
+		});
+
+		it('never matches a note that already carries a new-style note ID', async () => {
+			const mockFile = createMockFile('2026-11-16 - Another.md');
+			(mockVault.getMarkdownFiles as jest.Mock).mockReturnValue([mockFile]);
+			(mockVault.read as jest.Mock).mockResolvedValue(
+				legacyNote('2026-11-16T15:30:00.000Z', 'Another').replace(
+					new RegExp(uuid, 'g'),
+					'not_aaaaaaaaaaaaaa'
+				)
+			);
+
+			await detector.refresh();
+			const result = await detector.checkDocument(docWithNoteId);
+
+			expect(result.status).toBe('NEW');
+		});
+	});
 });

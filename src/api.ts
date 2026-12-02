@@ -307,7 +307,12 @@ function parseMeetingsResponse(text: string): ParsedMeeting[] {
 		const [, attributeText, body] = match;
 		const attributes = parseTagAttributes(attributeText);
 
-		if (!attributes.id) {
+		// Granola renamed the date attribute to meeting_at in Nov 2026. A meeting
+		// without a usable date used to be stamped with the current time, which made
+		// every document look freshly edited and silently stalled scheduled imports.
+		const date = attributes.meeting_at ?? attributes.date ?? '';
+
+		if (!attributes.id || Number.isNaN(new Date(date).getTime())) {
 			unrecognized += 1;
 			continue;
 		}
@@ -315,13 +320,15 @@ function parseMeetingsResponse(text: string): ParsedMeeting[] {
 		const participantsMatch = body.match(
 			/<known_participants>\s*([\s\S]*?)\s*<\/known_participants>/
 		);
-		const notesMatch = body.match(/<private_notes>\s*([\s\S]*?)\s*<\/private_notes>/);
+		const notesMatch = body.match(
+			/<private_notes(?:\s[^>]*[^/>])?>\s*([\s\S]*?)\s*<\/private_notes>/
+		);
 		const summaryMatch = body.match(/<summary>\s*([\s\S]*?)\s*<\/summary>/);
 
 		meetings.push({
 			id: attributes.id,
 			title: attributes.title ?? '',
-			date: attributes.date ?? '',
+			date,
 			participants: participantsMatch
 				? parseParticipants(decodeXml(participantsMatch[1]))
 				: [],
@@ -377,14 +384,19 @@ function parseParticipants(text: string): ParsedParticipant[] {
 		return [];
 	}
 
+	// Older responses list participants on one line, comma separated, with
+	// emails in angle brackets. Since Nov 2026 each participant is on its own
+	// line with the email in parentheses.
 	return text
-		.split(/,\s*(?=[A-Z])/)
+		.split(/\r?\n/)
+		.flatMap(line => (line.includes('<') ? line.split(/,\s*(?=[A-Z])/) : [line]))
 		.map(part => {
-			const emailMatch = part.match(/<([^>]+)>/);
+			const emailMatch = part.match(/<([^>]+)>/) ?? part.match(/\(([^()\s]+@[^()\s]+)\)/);
 			const email = emailMatch?.[1] ?? '';
 			const isCreator = part.includes('(note creator)');
 			let name = part
 				.replace(/<[^>]+>/, '')
+				.replace(/\([^()\s]+@[^()\s]+\)/, '')
 				.replace(/\(note creator\)/g, '')
 				.trim();
 			let organization = '';

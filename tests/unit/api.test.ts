@@ -300,4 +300,56 @@ describe('GranolaAPI', () => {
 		expect(mockClose).toHaveBeenCalledTimes(1);
 		expect(api.isConnected).toBe(false);
 	});
+	describe('Nov 2026 format (meeting_at, note IDs, parenthesized emails)', () => {
+		const nov2026 = `<meetings_data from="Nov 30, 2026" to="Nov 30, 2026" count="1">
+<meeting id="not_abc123def456gh" title="Weekly Sync" meeting_at="2026-11-30T10:30:00-05:00" ends_at="2026-11-30T11:00:00-05:00" created_at="2026-11-30T10:30:00-05:00" updated_at="2026-11-30T10:50:00.000-05:00" url="https://notes.granola.ai/d/not_abc123def456gh?utm_source=mcp" organizer="pat@example.com">
+<known_participants>
+Pat Example (note creator) (pat@example.com)
+Sam Other from Acme (sam@acme.com)
+</known_participants>
+<folders />
+<private_notes status="empty" />
+<summary>
+# Topic
+
+- A point
+</summary>
+<attachments/>
+</meeting>
+</meetings_data>`;
+
+		beforeEach(() => {
+			mockCallTool.mockImplementation(() => Promise.resolve(toolText(nov2026)));
+		});
+
+		it('reads the meeting time from meeting_at when date is absent', async () => {
+			const docs = await api.getAllDocuments();
+
+			expect(docs).toHaveLength(1);
+			expect(docs[0].id).toBe('not_abc123def456gh');
+			expect(docs[0].created_at).toBe('2026-11-30T15:30:00.000Z');
+			expect(docs[0].updated_at).toBe('2026-11-30T15:30:00.000Z');
+		});
+
+		it('parses participants listed one per line with emails in parentheses', async () => {
+			const docs = await api.getAllDocuments();
+
+			expect(docs[0].people?.creator).toEqual({
+				name: 'Pat Example',
+				email: 'pat@example.com',
+			});
+			expect(docs[0].people?.attendees?.[0].email).toBe('sam@acme.com');
+			expect(docs[0].people?.attendees?.[0].details?.person?.name?.fullName).toBe(
+				'Sam Other'
+			);
+		});
+
+		it('throws instead of stamping the current time when a meeting has no usable date', async () => {
+			mockCallTool.mockImplementation(() =>
+				Promise.resolve(toolText(nov2026.replace(/meeting_at="[^"]*" /, '')))
+			);
+
+			await expect(api.getAllDocuments()).rejects.toThrow(/unrecognized format/);
+		});
+	});
 });
