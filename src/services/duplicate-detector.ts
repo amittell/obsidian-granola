@@ -12,6 +12,9 @@ import { decodeHtmlEntities } from '../utils/html';
  */
 export type ImportStatus = 'NEW' | 'EXISTS' | 'UPDATED' | 'CONFLICT';
 
+/** Document IDs Granola issued before it moved to note IDs (not_...) in Nov 2026. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Information about an existing document in the vault.
  */
@@ -24,6 +27,12 @@ export interface ExistingDocument {
 
 	/** Last updated timestamp from frontmatter, when present */
 	lastUpdated?: string;
+
+	/** Meeting time from the created frontmatter field, when present */
+	created?: string;
+
+	/** Title from frontmatter, when present */
+	title?: string;
 
 	/** Whether the file appears to have local modifications */
 	hasLocalModifications: boolean;
@@ -129,6 +138,13 @@ export class DuplicateDetector {
 		const existingDoc = this.existingDocuments.get(document.id);
 		if (existingDoc) {
 			return this.analyzeExistingDocument(document, existingDoc);
+		}
+
+		// Granola replaced document UUIDs with note IDs (not_...) in Nov 2026, so
+		// notes imported before the change no longer match by ID
+		const legacyDoc = this.findLegacyUuidMatch(document);
+		if (legacyDoc) {
+			return this.analyzeExistingDocument(document, legacyDoc);
 		}
 
 		// Secondary check: Look for potential filename conflicts
@@ -255,6 +271,8 @@ export class DuplicateDetector {
 						file,
 						granolaId: granolaInfo.id,
 						lastUpdated: granolaInfo.updated,
+						created: granolaInfo.created,
+						title: granolaInfo.title,
 						hasLocalModifications,
 					};
 
@@ -317,7 +335,7 @@ export class DuplicateDetector {
 	 */
 	private extractGranolaMetadata(
 		frontmatter: Record<string, unknown> | undefined
-	): { id: string; updated?: string; title?: string } | null {
+	): { id: string; updated?: string; title?: string; created?: string } | null {
 		if (!frontmatter) {
 			return null;
 		}
@@ -339,7 +357,43 @@ export class DuplicateDetector {
 			id,
 			updated: this.asOptionalString(frontmatter.updated),
 			title: this.asOptionalString(frontmatter.title),
+			created: this.asOptionalString(frontmatter.created),
 		};
+	}
+
+	/**
+	 * Finds a note imported under a pre-Nov-2026 UUID that is the same meeting
+	 * as a document now identified by a note ID.
+	 *
+	 * The meeting time is the only identifier both generations share: imports
+	 * write it to `created`. One legacy note at that time is a match; several
+	 * are narrowed by title, and an ambiguous result matches nothing.
+	 *
+	 * @private
+	 * @param {GranolaDocument} document - The incoming document
+	 * @returns {ExistingDocument | null} The legacy note, or null when none matches
+	 */
+	private findLegacyUuidMatch(document: GranolaDocument): ExistingDocument | null {
+		const meetingTime = new Date(document.created_at).getTime();
+		if (UUID_PATTERN.test(document.id) || isNaN(meetingTime)) {
+			return null;
+		}
+
+		const sameTime = Array.from(this.existingDocuments.values()).filter(
+			existing =>
+				UUID_PATTERN.test(existing.granolaId) &&
+				!!existing.created &&
+				new Date(existing.created).getTime() === meetingTime
+		);
+		if (sameTime.length <= 1) {
+			return sameTime[0] ?? null;
+		}
+
+		const normalize = (value: string | undefined): string => (value ?? '').trim().toLowerCase();
+		const sameTitle = sameTime.filter(
+			existing => normalize(existing.title) === normalize(document.title)
+		);
+		return sameTitle.length === 1 ? sameTitle[0] : null;
 	}
 
 	/**
